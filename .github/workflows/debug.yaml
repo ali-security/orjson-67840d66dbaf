@@ -1,9 +1,16 @@
 name: debug
-on: push
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "pytest node ids to run instead of the full test directory"
+        required: false
+        default: ""
 jobs:
 
   debug:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -30,14 +37,15 @@ jobs:
     - name: cpuinfo
       run: cat /proc/cpuinfo
 
+    - uses: actions/checkout@v4
+
     - uses: actions/setup-python@v5
       with:
         allow-prereleases: true
         python-version: '${{ matrix.python.version }}'
+        cache: pip
 
-    - run: python -m pip install --user --upgrade pip "maturin>=1,<2" wheel
-
-    - uses: actions/checkout@v4
+    - run: python -m pip install --user --upgrade pip "maturin==1.6.0" wheel
 
     - name: build
       run: |
@@ -50,17 +58,30 @@ jobs:
     - run: python -m pip install --user dist/orjson*.whl
     - run: python -m pip install --user -r test/requirements.txt -r integration/requirements.txt
 
-    - run: pytest -s -rxX -v test
+    - name: optional test dependencies
+      run: |
+        # optional test libraries (prebuilt wheels of a modern release only); one reason line per library that has none
+        for pkg in 'numpy>=1.24' 'pandas>=2' 'psutil>=5.9' 'pendulum>=3'; do
+          if ! python -m pip install --user --only-binary :all: "$pkg"; then echo "SKIP REASON: $pkg has no prebuilt wheel for this platform/Python; the tests needing it are skipped" >> optional-deps-report.txt; fi
+        done
+
+    - run: pytest -s -rsxX -v ${{ inputs.test-filter || 'test' }}
       timeout-minutes: 4
       env:
         PYTHONMALLOC: "debug"
 
     - run: ./integration/run thread
+      if: inputs.test-filter == ''
       timeout-minutes: 2
 
     - run: ./integration/run http
-      if: matrix.python.version != '3.13'  # alpha 5 httpx type issue
+      if: matrix.python.version != '3.13' && inputs.test-filter == ''  # alpha 5 httpx type issue
       timeout-minutes: 2
 
     - run: ./integration/run init
+      if: inputs.test-filter == ''
       timeout-minutes: 2
+
+    - name: optional test dependency report
+      if: hashFiles('optional-deps-report.txt') != ''
+      run: cat optional-deps-report.txt
